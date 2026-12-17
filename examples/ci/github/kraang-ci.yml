@@ -1,0 +1,83 @@
+# Kraang CI for GitHub Actions - a template, inactive where it is.
+#
+# To enable it, copy this file to .github/workflows/kraang-ci.yml in your
+# repository. It runs the gates (scripts/Invoke-KraangCheck.ps1:
+# PSScriptAnalyzer, Pester, wiki check, sources check) on Windows PowerShell
+# 5.1 and PowerShell 7, and uploads the Pester results.
+#
+# Optional wiki publish: set the repository variable KRAANG_PUBLISH_WIKI to
+# 'true' (Settings > Secrets and variables > Actions > Variables) to push the
+# published wiki to the `wiki` branch on every push to main. Create the
+# branch once first (HOWTO.md, Publishing the wiki).
+
+name: Kraang CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gates:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Modules (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($module in @(@{ Name = 'Pester'; Minimum = '5.7.0' }, @{ Name = 'PSScriptAnalyzer'; Minimum = '1.21.0' })) {
+              $present = Get-Module -ListAvailable -Name $module.Name | Where-Object { $_.Version -ge [version]$module.Minimum }
+              if ($present) { continue }
+              Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+              Install-Module -Name $module.Name -MinimumVersion $module.Minimum -Scope CurrentUser -Force -SkipPublisherCheck -AllowClobber
+          }
+
+      - name: Modules (PowerShell 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($module in @(@{ Name = 'Pester'; Minimum = '5.7.0' }, @{ Name = 'PSScriptAnalyzer'; Minimum = '1.21.0' })) {
+              $present = Get-Module -ListAvailable -Name $module.Name | Where-Object { $_.Version -ge [version]$module.Minimum }
+              if ($present) { continue }
+              Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+              Install-Module -Name $module.Name -MinimumVersion $module.Minimum -Scope CurrentUser -Force -SkipPublisherCheck -AllowClobber
+          }
+
+      - name: Gates (Windows PowerShell 5.1)
+        shell: powershell
+        run: ./scripts/Invoke-KraangCheck.ps1 -TestResultPath "$env:RUNNER_TEMP/pester-windows-powershell-5.1.xml"
+
+      - name: Gates (PowerShell 7)
+        if: success() || failure()
+        shell: pwsh
+        run: ./scripts/Invoke-KraangCheck.ps1 -TestResultPath "$env:RUNNER_TEMP/pester-powershell-7.xml"
+
+      - name: Upload Pester results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pester-results
+          path: ${{ runner.temp }}/pester-*.xml
+          if-no-files-found: ignore
+
+  publish-wiki:
+    needs: gates
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.KRAANG_PUBLISH_WIKI == 'true'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Publish the wiki to the wiki branch
+        shell: pwsh
+        run: |
+          git config user.name 'Kraang CI'
+          git config user.email 'kraang-ci@users.noreply.github.com'
+          ./scripts/Publish-KraangWiki.ps1 -Push

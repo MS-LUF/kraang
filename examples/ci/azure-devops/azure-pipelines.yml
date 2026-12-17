@@ -1,0 +1,89 @@
+# Kraang CI for Azure DevOps Services (Microsoft-hosted agent) - a template.
+#
+# To enable it, copy this file to the root of your repository (or keep it
+# here) and create a pipeline from it: Pipelines > New pipeline > Azure
+# Repos Git > <your repository> > Existing Azure Pipelines YAML file.
+# It runs the gates (scripts/Invoke-KraangCheck.ps1: PSScriptAnalyzer,
+# Pester, wiki check, sources check) on Windows PowerShell 5.1 and
+# PowerShell 7 and publishes the Pester results.
+#
+# Pull request validation on Azure Repos is a branch policy (Repos >
+# Branches > main > Branch policies > Build validation), not a `pr:`
+# trigger, which applies to GitHub and Bitbucket repositories only.
+#
+# On Azure DevOps Server (no hosted agents), replace the pool with a
+# self-hosted Windows pool that has Windows PowerShell 5.1, PowerShell 7
+# (pwsh), and Git 2.17+:
+#   pool:
+#     name: <your pool>
+#     demands:
+#       - Agent.OS -equals Windows_NT
+#
+# Optional wiki publish: set publishWiki to true to push the published wiki
+# to the `wiki` branch on builds of main. Create the branch once and allow
+# Contribute for the build identity first (HOWTO.md, Publishing the wiki).
+
+trigger:
+  branches:
+    include:
+      - main
+
+parameters:
+  - name: publishWiki
+    displayName: Publish the wiki on builds of main
+    type: boolean
+    default: false
+
+pool:
+  vmImage: windows-latest
+
+steps:
+  - checkout: self
+    fetchDepth: 1
+    clean: true
+    # Lets the publish step push to the wiki branch.
+    persistCredentials: true
+
+  - powershell: |
+      $ErrorActionPreference = 'Stop'
+      foreach ($module in @(@{ Name = 'Pester'; Minimum = '5.7.0' }, @{ Name = 'PSScriptAnalyzer'; Minimum = '1.21.0' })) {
+          $present = Get-Module -ListAvailable -Name $module.Name | Where-Object { $_.Version -ge [version]$module.Minimum }
+          if ($present) { continue }
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module -Name $module.Name -MinimumVersion $module.Minimum -Scope CurrentUser -Force -SkipPublisherCheck -AllowClobber
+      }
+    displayName: Modules (Windows PowerShell 5.1)
+
+  - pwsh: |
+      $ErrorActionPreference = 'Stop'
+      foreach ($module in @(@{ Name = 'Pester'; Minimum = '5.7.0' }, @{ Name = 'PSScriptAnalyzer'; Minimum = '1.21.0' })) {
+          $present = Get-Module -ListAvailable -Name $module.Name | Where-Object { $_.Version -ge [version]$module.Minimum }
+          if ($present) { continue }
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module -Name $module.Name -MinimumVersion $module.Minimum -Scope CurrentUser -Force -SkipPublisherCheck -AllowClobber
+      }
+    displayName: Modules (PowerShell 7)
+
+  - powershell: ./scripts/Invoke-KraangCheck.ps1 -TestResultPath "$(Agent.TempDirectory)/pester-windows-powershell-5.1.xml"
+    displayName: Gates (Windows PowerShell 5.1)
+
+  - pwsh: ./scripts/Invoke-KraangCheck.ps1 -TestResultPath "$(Agent.TempDirectory)/pester-powershell-7.xml"
+    displayName: Gates (PowerShell 7)
+    condition: succeededOrFailed()
+
+  - task: PublishTestResults@2
+    displayName: Publish Pester results
+    condition: succeededOrFailed()
+    inputs:
+      testResultsFormat: NUnit
+      testResultsFiles: '$(Agent.TempDirectory)/pester-*.xml'
+      testRunTitle: Kraang gates
+      failTaskOnFailedTests: true
+
+  - ${{ if eq(parameters.publishWiki, true) }}:
+    - pwsh: |
+        git config user.name 'Kraang pipeline'
+        git config user.email 'kraang-pipeline@noreply.invalid'
+        ./scripts/Publish-KraangWiki.ps1 -Push
+      displayName: Publish the wiki to the wiki branch
+      condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))

@@ -1,0 +1,5 @@
+# Synced upstream documentation: stored byte for byte (blob SHAs are
+# compared with upstream), and counted as documentation, not code, in the
+# repository language statistics.
+raw/** -text linguist-documentation
+wiki/** linguist-documentation
